@@ -53,6 +53,7 @@ export interface UseDataboxOptions {
      * e.g., no access or an unknown identifier. Without it, the error goes to console.error
      * (unless another component that holds the Databox has an onError).
      * The Databox stays active and connects when the connection comes back.
+     * A connect that got no answer in time is told once and sent again until one stands.
      * It is not part of the options that the components share by.
      */
     onError?: (error: Error) => void;
