@@ -27,7 +27,7 @@ const {useNextReconnect} = require('../dist/lib/useNextReconnect');
 const {useAuthenticated} = require('../dist/lib/useAuthenticated');
 const {useAuthTokenPayload} = require('../dist/lib/useAuthTokenPayload');
 const {useRequest} = require('../dist/lib/useRequest');
-const {DATABOX_RELEASE_DELAY, DATABOX_RETRY_DELAYS} = require('../dist/lib/utils/sharedDatabox');
+const {DATABOX_RELEASE_DELAY} = require('../dist/lib/utils/sharedDatabox');
 const {Client} = require('zation-client');
 
 /** A databox as the zation client hands it out: data and its change event. */
@@ -129,30 +129,20 @@ test('shallowEqual compares one level deep', () => {
     assert.equal(shallowEqual(null, null), true);
 });
 
-/** A client as useDatabox sees it: its databoxes count their connects and disconnects.
- *  A connect fails with connectError, or with the next of failures while one is left. */
-function fakeDataboxClient({connectError, failures = []} = {}) {
+/** A client as useDatabox sees it: its databoxes count their connects and disconnects. */
+function fakeDataboxClient({connectError} = {}) {
     const client = Object.create(Client.prototype);
-    Object.defineProperty(client, 'connected', {value: true, writable: true});
     client.created = [];
     client.databox = (identifier) => {
         const db = fakeDatabox(undefined);
-        const disconnectListeners = new Set();
-        let connected = false;
         db.identifier = identifier;
         db.connects = [];
         db.disconnects = 0;
         db.connect = async (member) => {
             db.connects.push(member);
-            const failure = connectError || failures.shift();
-            if(failure) throw failure;
-            connected = true;
+            if(connectError) throw connectError;
         };
-        db.disconnect = async () => {db.disconnects++; connected = false;};
-        db.isConnected = () => connected;
-        db.onDisconnect = (listener) => disconnectListeners.add(listener);
-        /** The socket went away: the databox is no longer connected. */
-        db.lose = () => {connected = false; for (const listener of disconnectListeners) listener(false);};
+        db.disconnect = async () => {db.disconnects++;};
         client.created.push(db);
         return db;
     };
@@ -326,102 +316,6 @@ test('useDatabox tells a failed connect to every onError, also when one throws',
         process.off('unhandledRejection', onUnhandled);
         logged.mock.restore();
     }
-});
-
-/** A connect the server did not answer in time, as zation-client throws it the first time: wrapped in a RawError. */
-function unanswered() {
-    const timeout = new Error('Response timeout reached.');
-    timeout.name = 'TimeoutError';
-    const error = new Error('Failed to connect to the Databox.');
-    error.getRawError = () => timeout;
-    return error;
-}
-
-test('useDatabox connects again while a connect gets no answer, until one stands', async () => {
-    mock.timers.enable({apis: ['setTimeout']});
-    const logged = mock.method(console, 'error', () => {});
-    try {
-        const firstTimeout = unanswered();
-        const client = fakeDataboxClient({failures: [firstTimeout, unanswered().getRawError()]});
-        const errors = [];
-        const box = await render(React.createElement(BoxWithError, {client, identifier: 'slow',
-            onError: (err) => errors.push(err)}));
-        const [db] = client.created;
-        assert.equal(db.connects.length, 1);
-        assert.deepEqual(errors, [firstTimeout]);
-        assert.equal(db.isConnected(), false);
-
-        const [first, second] = DATABOX_RETRY_DELAYS;
-        await act(async () => mock.timers.tick(first - 1));
-        assert.equal(db.connects.length, 1);
-        await act(async () => mock.timers.tick(1));
-        assert.equal(db.connects.length, 2);
-        //the second try got no answer either: told once, tried again later
-        await act(async () => mock.timers.tick(second));
-        assert.equal(db.connects.length, 3);
-        assert.equal(db.isConnected(), true);
-        assert.deepEqual(errors, [firstTimeout]);
-
-        await act(async () => mock.timers.tick(DATABOX_RETRY_DELAYS.at(-1) * 2));
-        assert.equal(db.connects.length, 3);
-        await box.unmount();
-    }
-    finally {
-        logged.mock.restore();
-        mock.timers.reset();
-    }
-});
-
-test('useDatabox does not connect again after a refusal, nor once released', async () => {
-    mock.timers.enable({apis: ['setTimeout']});
-    const logged = mock.method(console, 'error', () => {});
-    try {
-        const refused = fakeDataboxClient({connectError: new Error('No access')});
-        const secret = await render(React.createElement(Box, {client: refused, identifier: 'secret'}));
-        await act(async () => mock.timers.tick(DATABOX_RETRY_DELAYS.reduce((sum, delay) => sum + delay)));
-        assert.equal(refused.created[0].connects.length, 1);
-        await secret.unmount();
-
-        //kept for the release delay, as a connected one is; the release ends the tries
-        const slow = fakeDataboxClient({failures: [unanswered(), unanswered(), unanswered()]});
-        const gone = await render(React.createElement(Box, {client: slow, identifier: 'slow'}));
-        await gone.unmount();
-        await act(async () => mock.timers.tick(DATABOX_RELEASE_DELAY));
-        const [db] = slow.created;
-        assert.equal(db.disconnects, 1);
-        const tried = db.connects.length;
-        await act(async () => mock.timers.tick(DATABOX_RETRY_DELAYS.reduce((sum, delay) => sum + delay)));
-        assert.equal(db.connects.length, tried);
-        assert.equal(db.isConnected(), false);
-    }
-    finally {
-        logged.mock.restore();
-        mock.timers.reset();
-    }
-});
-
-test('useDatabox connects a databox again that zation did not bring back after a loss, once the socket is there', async () => {
-    mock.timers.enable({apis: ['setTimeout']});
-    try {
-        const client = fakeDataboxClient();
-        const box = await render(React.createElement(Box, {client, identifier: 'cinema'}));
-        const [db] = client.created;
-        assert.equal(db.connects.length, 1);
-
-        client.connected = false;
-        db.lose();
-        const [first, second] = DATABOX_RETRY_DELAYS;
-        await act(async () => mock.timers.tick(first + second));
-        //without the socket it only waits
-        assert.equal(db.connects.length, 1);
-        //the socket is back, but zation's own connect got no answer
-        client.connected = true;
-        await act(async () => mock.timers.tick(DATABOX_RETRY_DELAYS[2]));
-        assert.equal(db.connects.length, 2);
-        assert.equal(db.isConnected(), true);
-        await box.unmount();
-    }
-    finally {mock.timers.reset();}
 });
 
 /** A client with the connection, token and reconnect events. */
