@@ -119,6 +119,30 @@ test('useDataboxTracking re-renders on every change, also when the data changes 
     await unmount();
 });
 
+for(const [name, useKind] of [
+    ['useDataboxSelector', (db) => useDataboxSelector(db, (data) => data.run)],
+    ['useDataboxTracking', (db) => useDataboxTracking(db).run]
+]) test(`${name} shows a change between the first render and the subscription, and renders once without one`, async () => {
+    for(const [comes, drawn] of [[true, ['none', 'switch']], [false, ['none']]]) {
+        const db = fakeDatabox({run: 'none'});
+        const renders = [];
+        function Run() {
+            const run = useKind(db);
+            renders.push(run);
+            //A layout effect runs before the effect that subscribes.
+            React.useLayoutEffect(() => {
+                assert.equal(db.listenerCount(), 0);
+                if(comes) db.set({run: 'switch'});
+            }, []);
+            return run;
+        }
+        const {container, unmount} = await render(React.createElement(Run));
+        assert.equal(container.textContent, drawn[drawn.length - 1]);
+        assert.deepEqual(renders, drawn);
+        await unmount();
+    }
+});
+
 test('shallowEqual compares one level deep', () => {
     const item = {id: 1};
     assert.equal(shallowEqual([item], [item]), true);
