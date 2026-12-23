@@ -12,9 +12,7 @@ export interface DataboxSnapshot {
     readonly data: any;
 }
 
-//The snapshot counts while the databox still has the same data. The client replaces its data at every change (3.0.0-beta.3 on),
-//so a change between the first render and the subscription, which no listener hears, is seen when react asks again after subscribing.
-//The wrapper is for a change in place: once subscribed, the listener drops the snapshot and the next one is a new object.
+//The snapshot is only valid for the same data, so a change before the subscription is not missed.
 export function useDataboxSnapshot(databox: Databox<any,any,any,any>) {
     const snapshotRef = useRef<DataboxSnapshot | null>(null);
     const subscribe = useCallback((onChange: () => void) => {
